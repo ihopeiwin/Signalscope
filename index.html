@@ -23,6 +23,7 @@
 <button id="start">Start listening</button> <button id="stop" hidden>Stop listening</button>
 <div id="meter"><div class="half" id="left"></div><div class="half" id="right"></div></div>
 <p id="distance"></p>
+<button id="hold" hidden>Lock orientation</button>
 <p id="status">Point your back camera at a friend. Turn sound on. Headphones help.</p>
 <p id="target"></p>
 <p id="aim"></p>
@@ -42,7 +43,7 @@ const SUPABASE_URL = 'https://dzoedcfxxxnbbihnckpr.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_WOltBlA-zygHyp7wYg66sg_Kw0DHhP6';   // the "publishable" (or "anon") key ONLY
 
 const MAX_BEACONS = 12;
-const LOCK = 4;                               // degrees
+const LOCK = 10;                              // degrees
 const AUTO_OFF = 10 * 60 * 1000;              // beacons switch off after 10 minutes
 const ICE = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
 
@@ -110,8 +111,16 @@ function onTilt(e) {
     -(Math.sin(a) * Math.sin(g) - Math.cos(a) * Math.sin(bt) * Math.cos(g)),
     -(Math.cos(bt) * Math.cos(g))
   ];
-  if (!me) return;
+  if (frozen) return;          // locked: tilting changes nothing
+  lastAim = phone;
+  update();
+}
 
+// Set volumes and the display from the direction you are aiming
+function update() {
+  if (!listening || !me || !lastAim) return;
+  const phone = lastAim;
+  $('hold').hidden = false;
   if (!beacons.length) return quiet('No beacons lit.');
 
   // Every beacon gets its own volume, so you can hear several at once
@@ -161,6 +170,37 @@ function show(seen) {
     `${best.name}: turn to ${best.bearing.toFixed(0)}°, aim ${best.depression.toFixed(0)}° below flat`;
   $('aim').textContent = `You are ${best.error.toFixed(0)}° off`;
 }
+
+// ---- Locking your orientation ----
+let lastAim = null, frozen = false;
+// Keeps friends who light up (or go out) correct while you aren't moving
+setInterval(update, 500);
+
+function release() {
+  frozen = false;
+  $('hold').textContent = 'Lock orientation';
+}
+
+$('hold').onclick = () => {
+  if (frozen) return release();
+  frozen = true;
+  $('hold').textContent = 'Unlock orientation';
+};
+
+// Stop the screen from sleeping while listening or broadcasting
+let wake = null;
+async function keepAwake() {
+  const needed = listening || lit;
+  try {
+    if (needed && (!wake || wake.released) && navigator.wakeLock) {
+      wake = await navigator.wakeLock.request('screen');
+    } else if (!needed && wake) {
+      await wake.release();
+      wake = null;
+    }
+  } catch (err) { /* not allowed right now, e.g. low battery */ }
+}
+setInterval(keepAwake, 2000);
 
 // ---- Live audio (WebRTC). Supabase only carries the introductions ----
 const incoming = {};     // beacons I am hearing
@@ -324,6 +364,9 @@ $('stop').onclick = () => {
   navigator.geolocation.clearWatch(watchId);
   window.removeEventListener(tiltEvent, onTilt);
   listening = false;
+  release();
+  lastAim = null;
+  $('hold').hidden = true;
   Object.keys(incoming).forEach(id => { send(id, 'bye'); drop(incoming, id); });
   quiet('Stopped listening.');
   audio.close();
