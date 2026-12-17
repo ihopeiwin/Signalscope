@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Signalscope</title>
+<style>
+  body { margin:0; padding:24px; font-family:system-ui,sans-serif; background:#0d1420; color:#f4e9d0; text-align:center; }
+  button { font-size:1.3rem; padding:14px 28px; border:0; border-radius:40px; background:#e8a33d; color:#0d1420; }
+  #meter { width:180px; height:180px; margin:28px auto; border-radius:50%; background:#e8a33d; opacity:.1; }
+  p { font-size:1.1rem; }
+</style>
+</head>
+<body>
+<h1>Signalscope</h1>
+<button id="start">Start listening</button>
+<div id="meter"></div>
+<p id="status">Point with the TOP of your phone. Turn sound on.</p>
+<p id="target"></p>
+<p id="aim"></p>
+
+<script>
+// The pretend beacon. Change these to test other places.
+const BEACON = { lat: 35.68, lon: 139.69 };   // Tokyo
+const BEAM_WIDTH = 25;                        // degrees. Bigger = more forgiving
+
+const rad = d => d * Math.PI / 180;
+const deg = r => r * 180 / Math.PI;
+const $ = id => document.getElementById(id);
+
+let target = null;       // direction to beacon, as [east, north, up]
+let iosOffset = null;    // turns iPhone's angle into a compass angle
+let gain;
+
+// A direction is 3 numbers: how far east, north and up it points
+function direction(bearing, elevation) {
+  return [
+    Math.cos(rad(elevation)) * Math.sin(rad(bearing)),
+    Math.cos(rad(elevation)) * Math.cos(rad(bearing)),
+    Math.sin(rad(elevation))
+  ];
+}
+
+function aimAtBeacon(lat, lon) {
+  const p1 = rad(lat), p2 = rad(BEACON.lat), dLon = rad(BEACON.lon - lon);
+
+  // Angle between you and the beacon, seen from Earth's center
+  const h = Math.sin((p2 - p1) / 2) ** 2 +
+            Math.cos(p1) * Math.cos(p2) * Math.sin(dLon / 2) ** 2;
+  const central = deg(2 * Math.asin(Math.min(1, Math.sqrt(h))));
+
+  // Which way to turn (initial great-circle bearing)
+  const y = Math.sin(dLon) * Math.cos(p2);
+  const x = Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dLon);
+  const bearing = (deg(Math.atan2(y, x)) + 360) % 360;
+
+  const depression = central / 2;
+  target = direction(bearing, -depression);
+  $('target').textContent =
+    `Beacon: turn to ${bearing.toFixed(0)}°, aim ${depression.toFixed(0)}° below flat`;
+}
+
+function onTilt(e) {
+  let alpha = e.alpha;
+  const beta = e.beta;
+  if (alpha === null || beta === null) return;
+
+  if (e.webkitCompassHeading !== undefined) {
+    // iPhone: the compass is only trustworthy when the phone is fairly flat
+    if (Math.abs(beta) < 40 && Math.abs(e.gamma) < 40) {
+      iosOffset = (360 - e.webkitCompassHeading) - alpha;
+    }
+    if (iosOffset === null) {
+      $('status').textContent = 'Hold your phone flat for a second.';
+      return;
+    }
+    alpha += iosOffset;
+  } else if (!e.absolute) {
+    return; // this reading doesn't know where north is
+  }
+
+  // Where the top edge of the phone is pointing
+  const phone = [
+    -Math.cos(rad(beta)) * Math.sin(rad(alpha)),
+     Math.cos(rad(beta)) * Math.cos(rad(alpha)),
+     Math.sin(rad(beta))
+  ];
+  if (!target) return;
+
+  const dot = phone[0]*target[0] + phone[1]*target[1] + phone[2]*target[2];
+  const error = deg(Math.acos(Math.max(-1, Math.min(1, dot))));
+  const strength = Math.exp(-((error / BEAM_WIDTH) ** 2));
+
+  gain.gain.value = 0.01 + 0.3 * strength;
+  $('meter').style.opacity = 0.1 + 0.9 * strength;
+  $('status').textContent = strength > 0.8 ? 'Signal locked!' : 'Searching...';
+  $('aim').textContent = `You are ${error.toFixed(0)}° off`;
+}
+
+$('start').onclick = async () => {
+  // Sound and sensor permission must be requested from a button tap
+  const audio = new (window.AudioContext || window.webkitAudioContext)();
+  audio.resume();
+  if (window.DeviceOrientationEvent && DeviceOrientationEvent.requestPermission) {
+    const answer = await DeviceOrientationEvent.requestPermission();
+    if (answer !== 'granted') {
+      $('status').textContent = 'Motion access was denied.';
+      return;
+    }
+  }
+  const tone = audio.createOscillator();
+  gain = audio.createGain();
+  gain.gain.value = 0.01;
+  tone.frequency.value = 440;
+  tone.connect(gain).connect(audio.destination);
+  tone.start();
+  $('start').hidden = true;
+
+  // Your location stays on your phone. It is never sent anywhere.
+  navigator.geolocation.watchPosition(
+    pos => aimAtBeacon(pos.coords.latitude, pos.coords.longitude),
+    () => $('status').textContent = 'Could not get your location.'
+  );
+
+  const event = 'ondeviceorientationabsolute' in window
+    ? 'deviceorientationabsolute' : 'deviceorientation';
+  window.addEventListener(event, onTilt);
+};
+</script>
+</body>
+</html>
