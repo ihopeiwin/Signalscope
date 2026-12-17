@@ -32,6 +32,7 @@
   <input id="name" placeholder="Your name" maxlength="20">
   <input id="code" placeholder="Secret group code" type="password">
   <p><button id="join">Join group</button> <button id="light" hidden>Light my beacon</button></p>
+  <p><label><input type="checkbox" id="music" style="width:auto"> Music mode (set before lighting your beacon)</label></p>
   <p id="net">Join your group to find beacons.</p>
 </div>
 
@@ -256,7 +257,16 @@ async function onSignal({ payload }) {
     drop(outgoing, from);
     const pc = new RTCPeerConnection(ICE);
     outgoing[from] = { pc };
-    mic.getTracks().forEach(track => pc.addTrack(track, mic));
+    for (const track of mic.getTracks()) {
+      const sender = pc.addTrack(track, mic);
+      if ($('music').checked) {                 // allow higher sound quality
+        const settings = sender.getParameters();
+        if (settings.encodings && settings.encodings.length) {
+          settings.encodings[0].maxBitrate = 128000;
+          sender.setParameters(settings).catch(() => {});
+        }
+      }
+    }
     await pc.setLocalDescription(await pc.createOffer());
     await gathered(pc);
     if (pc.signalingState !== 'closed') send(from, 'offer', pc.localDescription.toJSON());
@@ -333,7 +343,12 @@ $('light').onclick = async () => {
   // The mic is only on while your beacon is lit
   if (navigator.audioSession) navigator.audioSession.type = 'play-and-record';
   try {
-    mic = await navigator.mediaDevices.getUserMedia({ audio: { noiseSuppression: false } });
+    // Music mode turns off the phone-call clean-up that squashes music
+    const clean = !$('music').checked;
+    mic = await navigator.mediaDevices.getUserMedia({ audio: {
+      echoCancellation: clean, noiseSuppression: clean, autoGainControl: clean
+    } });
+    if (!clean) mic.getAudioTracks()[0].contentHint = 'music';
   } catch (err) {
     return $('net').textContent = 'Microphone error: ' + err.message;
   }
