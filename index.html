@@ -32,11 +32,6 @@
   <input id="name" placeholder="Your name" maxlength="20">
   <input id="code" placeholder="Secret group code" type="password">
   <p><button id="join">Join group</button> <button id="light" hidden>Light my beacon</button></p>
-  <p>Mic settings (set before lighting your beacon):<br>
-    <label><input type="checkbox" id="ns" style="width:auto"> noise suppression</label>
-    <label><input type="checkbox" id="echo" style="width:auto"> echo cancel</label>
-    <label><input type="checkbox" id="agc" style="width:auto" checked> auto volume</label></p>
-  <p>Boost <input type="range" id="boost" min="1" max="10" step="0.5" value="1" style="width:50%"> <span id="boostv">1x</span></p>
   <p id="net">Join your group to find beacons.</p>
 </div>
 
@@ -210,12 +205,7 @@ setInterval(keepAwake, 2000);
 // ---- Live audio (WebRTC). Supabase only carries the introductions ----
 const incoming = {};     // beacons I am hearing
 const outgoing = {};     // people hearing my beacon
-let mic = null, micRaw = null, micCtx = null, micGain = null;
-
-$('boost').oninput = () => {
-  $('boostv').textContent = $('boost').value + 'x';
-  if (micGain) micGain.gain.value = +$('boost').value;   // works while lit
-};
+let mic = null;
 
 function send(to, kind, data) {
   channel.send({ type: 'broadcast', event: 'sig', payload: { to, from: myId, kind, data } });
@@ -322,9 +312,8 @@ $('join').onclick = () => {
 };
 
 function micOff() {
-  if (micRaw) micRaw.getTracks().forEach(track => track.stop());
-  if (micCtx) micCtx.close();
-  mic = micRaw = micCtx = micGain = null;
+  if (mic) mic.getTracks().forEach(track => track.stop());
+  mic = null;
   Object.keys(outgoing).forEach(id => drop(outgoing, id));
   if (navigator.audioSession) navigator.audioSession.type = 'playback';
 }
@@ -344,23 +333,7 @@ $('light').onclick = async () => {
   // The mic is only on while your beacon is lit
   if (navigator.audioSession) navigator.audioSession.type = 'play-and-record';
   try {
-    micRaw = await navigator.mediaDevices.getUserMedia({ audio: {
-      noiseSuppression: $('ns').checked,
-      echoCancellation: $('echo').checked,
-      autoGainControl: $('agc').checked
-    } });
-    // Boost the mic ourselves, with a limiter so loud notes don't crackle
-    micCtx = new (window.AudioContext || window.webkitAudioContext)();
-    await micCtx.resume();
-    const out = micCtx.createMediaStreamDestination();
-    micGain = micCtx.createGain();
-    micGain.gain.value = +$('boost').value;
-    const limiter = micCtx.createDynamicsCompressor();
-    limiter.threshold.value = -6;
-    limiter.knee.value = 0;
-    limiter.ratio.value = 20;
-    micCtx.createMediaStreamSource(micRaw).connect(micGain).connect(limiter).connect(out);
-    mic = out.stream;
+    mic = await navigator.mediaDevices.getUserMedia({ audio: { noiseSuppression: false } });
   } catch (err) {
     return $('net').textContent = 'Microphone error: ' + err.message;
   }
