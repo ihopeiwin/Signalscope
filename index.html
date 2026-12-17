@@ -147,12 +147,12 @@ $('join').onclick = () => {
     beacons = all.filter(([id]) => id !== myId).map(([, v]) => v[0]).slice(0, MAX_BEACONS);
     $('net').textContent = (lit ? 'YOUR BEACON IS ON. ' : '') +
       (beacons.length ? 'Lit: ' + beacons.map(b => b.name).join(', ') : 'No friends lit. Aiming at Tokyo.');
-  }).subscribe(state => {
+  }).subscribe((state, err) => {
     if (state === 'SUBSCRIBED') {
       $('light').hidden = false;
       $('net').textContent = 'Joined. No friends lit yet.';
     } else if (state !== 'CLOSED') {
-      $('net').textContent = 'Connection problem: ' + state;
+      $('net').textContent = 'Connection problem: ' + state + ' ' + (err ? err.message : '');
     }
   });
 };
