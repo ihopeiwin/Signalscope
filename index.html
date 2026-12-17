@@ -15,13 +15,15 @@
   input { font-size:1rem; padding:10px; margin:4px; border-radius:8px; border:0; width:80%; max-width:300px; }
   #beaconBox { margin-top:32px; border-top:1px solid #345; padding-top:12px; }
   p { font-size:1.1rem; }
+  #distance { white-space:pre-line; font-size:1.4rem; }
 </style>
 </head>
 <body>
 <h1>Signalscope</h1>
-<button id="start">Start listening</button>
+<button id="start">Start listening</button> <button id="stop" hidden>Stop listening</button>
 <div id="meter"><div class="half" id="left"></div><div class="half" id="right"></div></div>
-<p id="status">Point with the TOP of your phone. Turn sound on.</p>
+<p id="distance"></p>
+<p id="status">Point your back camera at a friend. Turn sound on. Headphones help.</p>
 <p id="target"></p>
 <p id="aim"></p>
 
@@ -29,7 +31,7 @@
   <input id="name" placeholder="Your name" maxlength="20">
   <input id="code" placeholder="Secret group code" type="password">
   <p><button id="join">Join group</button> <button id="light" hidden>Light my beacon</button></p>
-  <p id="net">Practice mode: aiming at Tokyo.</p>
+  <p id="net">Join your group to find beacons.</p>
 </div>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
@@ -39,11 +41,10 @@
 const SUPABASE_URL = 'https://dzoedcfxxxnbbihnckpr.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_WOltBlA-zygHyp7wYg66sg_Kw0DHhP6';   // the "publishable" (or "anon") key ONLY
 
-const PRACTICE = { name: 'Tokyo (practice)', lat: 35.68, lon: 139.69 };
 const MAX_BEACONS = 12;
 const LOCK = 4;                               // degrees
 const AUTO_OFF = 10 * 60 * 1000;              // beacons switch off after 10 minutes
-const BEAM_WIDTH = 25;                        // degrees. Bigger = more forgiving
+const ICE = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
 
 const rad = d => d * Math.PI / 180;
 const deg = r => r * 180 / Math.PI;
@@ -54,7 +55,6 @@ let beacons = [];        // friends' lit beacons
 const myId = Math.random().toString(36).slice(2);
 let channel = null, lit = false, offTimer = null;
 let iosOffset = null;    // turns iPhone's angle into a compass angle
-let gain;
 
 // A direction is 3 numbers: how far east, north and up it points
 function direction(bearing, elevation) {
@@ -79,13 +79,15 @@ function aimAt(lat, lon, b) {
   const bearing = (deg(Math.atan2(y, x)) + 360) % 360;
 
   const depression = central / 2;
-  return { name: b.name, bearing, depression, vector: direction(bearing, -depression) };
+  return { id: b.id, name: b.name, meters: rad(central) * 6371000, bearing, depression, vector: direction(bearing, -depression) };
 }
 
 function onTilt(e) {
+  if (!listening) return;
   let alpha = e.alpha;
   const beta = e.beta;
-  if (alpha === null || beta === null) return;
+  const gamma = e.gamma;
+  if (alpha === null || beta === null || gamma === null) return;
 
   if (e.webkitCompassHeading !== undefined) {
     // iPhone: the compass is only trustworthy when the phone is fairly flat
@@ -101,37 +103,147 @@ function onTilt(e) {
     return; // this reading doesn't know where north is
   }
 
-  // Where the top edge of the phone is pointing
+  // Where the back camera is pointing (straight out of the back of the phone)
+  const a = rad(alpha), bt = rad(beta), g = rad(gamma);
   const phone = [
-    -Math.cos(rad(beta)) * Math.sin(rad(alpha)),
-     Math.cos(rad(beta)) * Math.cos(rad(alpha)),
-     Math.sin(rad(beta))
+    -(Math.cos(a) * Math.sin(g) + Math.sin(a) * Math.sin(bt) * Math.cos(g)),
+    -(Math.sin(a) * Math.sin(g) - Math.cos(a) * Math.sin(bt) * Math.cos(g)),
+    -(Math.cos(bt) * Math.cos(g))
   ];
   if (!me) return;
 
-  // Of all the lit beacons, find the one you are aiming closest to
-  let best = null;
-  for (const b of (beacons.length ? beacons : [PRACTICE])) {
+  if (!beacons.length) return quiet('No beacons lit.');
+
+  // Every beacon gets its own volume, so you can hear several at once
+  const seen = beacons.map(b => {
     const t = aimAt(me.lat, me.lon, b);
     const dot = phone[0]*t.vector[0] + phone[1]*t.vector[1] + phone[2]*t.vector[2];
     t.error = deg(Math.acos(Math.max(-1, Math.min(1, dot))));
-    if (!best || t.error < best.error) best = t;
-  }
-  show(best);
+    const link = incoming[b.id];
+    if (link && link.gain) link.gain.gain.value = loudness(t.error);
+    return t;
+  });
+  show(seen.sort((x, y) => x.error - y.error));
 }
 
-function show(best) {
+// Silent past 90 degrees, very quiet until 30, then swells to full
+function loudness(error) {
+  if (error >= 90) return 0;
+  if (error >= 30) return 0.05 * (90 - error) / 60;
+  return 0.05 + 0.95 * (30 - error) / 30;
+}
+
+function quiet(message) {
+  for (const link of Object.values(incoming)) if (link.gain) link.gain.gain.value = 0;
+  $('left').style.transform = 'translateX(-96px)';
+  $('right').style.transform = 'translateX(96px)';
+  $('meter').className = '';
+  $('status').textContent = message;
+  $('distance').textContent = $('target').textContent = $('aim').textContent = '';
+}
+
+function show(seen) {
+  const best = seen[0];
   const locked = best.error < LOCK;
   // The halves start apart and meet when you are within LOCK degrees
   const gap = locked ? 0 : 6 + Math.min(best.error, 90);
   $('left').style.transform = `translateX(${-gap}px)`;
   $('right').style.transform = `translateX(${gap}px)`;
   $('meter').className = locked ? 'locked' : '';
-  gain.gain.value = 0.02 + 0.4 * Math.exp(-((best.error / BEAM_WIDTH) ** 2));
   $('status').textContent = locked ? `Locked on ${best.name}!` : 'Searching...';
+  // Show the closest aim, plus anyone else within 30 degrees
+  $('distance').textContent = seen.filter((t, i) => i === 0 || t.error < 30).map(t => {
+    const link = incoming[t.id];
+    const audioState = link && link.gain ? '' : ' (audio connecting)';
+    return `${t.name}: ${Math.round(t.meters).toLocaleString()} m${audioState}`;
+  }).join('\n');
   $('target').textContent =
     `${best.name}: turn to ${best.bearing.toFixed(0)}°, aim ${best.depression.toFixed(0)}° below flat`;
   $('aim').textContent = `You are ${best.error.toFixed(0)}° off`;
+}
+
+// ---- Live audio (WebRTC). Supabase only carries the introductions ----
+const incoming = {};     // beacons I am hearing
+const outgoing = {};     // people hearing my beacon
+let mic = null;
+
+function send(to, kind, data) {
+  channel.send({ type: 'broadcast', event: 'sig', payload: { to, from: myId, kind, data } });
+}
+
+// Wait until the phone has worked out its network addresses (3 s at most)
+function gathered(pc) {
+  return new Promise(done => {
+    if (pc.iceGatheringState === 'complete') return done();
+    pc.addEventListener('icegatheringstatechange',
+      () => pc.iceGatheringState === 'complete' && done());
+    setTimeout(done, 3000);
+  });
+}
+
+function drop(list, id) {
+  const link = list[id];
+  if (!link) return;
+  if (link.pc) link.pc.close();
+  if (link.source) link.source.disconnect();
+  if (link.player) link.player.srcObject = null;
+  delete list[id];
+}
+
+// Ask for audio from any beacon we aren't connected to yet
+function connectBeacons() {
+  for (const id of Object.keys(incoming)) {
+    if (!listening || !beacons.some(b => b.id === id)) drop(incoming, id);
+  }
+  if (!listening || !channel) return;
+  for (const b of beacons) {
+    const link = incoming[b.id];
+    const state = link && link.pc ? link.pc.connectionState : '';
+    const stuck = link && state !== 'connected' && Date.now() - link.asked > 12000;
+    if (link && !stuck && state !== 'failed') continue;
+    drop(incoming, b.id);
+    incoming[b.id] = { asked: Date.now() };
+    send(b.id, 'want');
+  }
+}
+setInterval(connectBeacons, 3000);
+
+async function onSignal({ payload }) {
+  const { to, from, kind, data } = payload;
+  if (to !== myId) return;
+
+  if (kind === 'want' && lit && mic) {          // someone wants to hear me
+    drop(outgoing, from);
+    const pc = new RTCPeerConnection(ICE);
+    outgoing[from] = { pc };
+    mic.getTracks().forEach(track => pc.addTrack(track, mic));
+    await pc.setLocalDescription(await pc.createOffer());
+    await gathered(pc);
+    if (pc.signalingState !== 'closed') send(from, 'offer', pc.localDescription.toJSON());
+  } else if (kind === 'offer' && listening && incoming[from]) {
+    const link = incoming[from];
+    if (link.pc) link.pc.close();
+    const pc = link.pc = new RTCPeerConnection(ICE);
+    pc.ontrack = e => {
+      // Some browsers only feed Web Audio if a muted player also holds the stream
+      link.player = new Audio();
+      link.player.muted = true;
+      link.player.srcObject = e.streams[0];
+      link.player.play().catch(() => {});
+      link.source = audio.createMediaStreamSource(e.streams[0]);
+      link.gain = audio.createGain();
+      link.gain.gain.value = 0;
+      link.source.connect(link.gain).connect(audio.destination);
+    };
+    await pc.setRemoteDescription(data);
+    await pc.setLocalDescription(await pc.createAnswer());
+    await gathered(pc);
+    if (pc.signalingState !== 'closed') send(from, 'answer', pc.localDescription.toJSON());
+  } else if (kind === 'answer' && outgoing[from]) {
+    await outgoing[from].pc.setRemoteDescription(data);
+  } else if (kind === 'bye') {
+    drop(outgoing, from);
+  }
 }
 
 $('join').onclick = () => {
@@ -139,14 +251,16 @@ $('join').onclick = () => {
   if (!SUPABASE_URL || !SUPABASE_KEY) return $('net').textContent = 'Add your Supabase values to the file first.';
   if (!name || code.length < 8) return $('net').textContent = 'Enter a name and a code of 8+ characters.';
   const client = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
-  channel = client.channel('scope-' + code, { config: { presence: { key: myId } } });
+  channel = client.channel('scope-' + code, { config: { presence: { key: myId }, broadcast: { self: false } } });
+  channel.on('broadcast', { event: 'sig' }, onSignal);
   $('join').hidden = true;
   $('net').textContent = 'Connecting...';
   channel.on('presence', { event: 'sync' }, () => {
     const all = Object.entries(channel.presenceState());
-    beacons = all.filter(([id]) => id !== myId).map(([, v]) => v[0]).slice(0, MAX_BEACONS);
+    beacons = all.filter(([id]) => id !== myId).map(([id, v]) => ({ ...v[0], id })).slice(0, MAX_BEACONS);
     $('net').textContent = (lit ? 'YOUR BEACON IS ON. ' : '') +
-      (beacons.length ? 'Lit: ' + beacons.map(b => b.name).join(', ') : 'No friends lit. Aiming at Tokyo.');
+      (beacons.length ? 'Lit: ' + beacons.map(b => b.name).join(', ') : 'No friends lit.');
+    connectBeacons();
   }).subscribe((state, err) => {
     if (state === 'SUBSCRIBED') {
       $('light').hidden = false;
@@ -157,17 +271,32 @@ $('join').onclick = () => {
   });
 };
 
+function micOff() {
+  if (mic) mic.getTracks().forEach(track => track.stop());
+  mic = null;
+  Object.keys(outgoing).forEach(id => drop(outgoing, id));
+  if (navigator.audioSession) navigator.audioSession.type = 'playback';
+}
+
 async function putOut() {
   clearTimeout(offTimer);
   lit = false;
+  micOff();
   $('light').textContent = 'Light my beacon';
   await channel.untrack();
   $('net').textContent = 'Your beacon is off.';
 }
 
-$('light').onclick = () => {
+$('light').onclick = async () => {
   if (lit) return putOut();
   if (beacons.length >= MAX_BEACONS) return $('net').textContent = 'All 12 beacons are in use.';
+  // The mic is only on while your beacon is lit
+  if (navigator.audioSession) navigator.audioSession.type = 'play-and-record';
+  try {
+    mic = await navigator.mediaDevices.getUserMedia({ audio: { noiseSuppression: false } });
+  } catch (err) {
+    return $('net').textContent = 'Microphone error: ' + err.message;
+  }
   $('net').textContent = 'Finding you...';
   // Your location is only sent from here, when you light your beacon
   const lightAt = async pos => {
@@ -183,15 +312,31 @@ $('light').onclick = () => {
   };
   // Reuse the location we already have, if listening has started
   if (me) return lightAt({ coords: { latitude: me.lat, longitude: me.lon } });
-  navigator.geolocation.getCurrentPosition(lightAt,
-    err => $('net').textContent = 'Location error: ' + err.message);
+  navigator.geolocation.getCurrentPosition(lightAt, err => {
+    micOff();
+    $('net').textContent = 'Location error: ' + err.message;
+  });
+};
+
+let audio = null, watchId = null, tiltEvent = null, listening = false;
+
+$('stop').onclick = () => {
+  navigator.geolocation.clearWatch(watchId);
+  window.removeEventListener(tiltEvent, onTilt);
+  listening = false;
+  Object.keys(incoming).forEach(id => { send(id, 'bye'); drop(incoming, id); });
+  quiet('Stopped listening.');
+  audio.close();
+  me = null;
+  $('stop').hidden = true;
+  $('start').hidden = false;
 };
 
 $('start').onclick = async () => {
   // Sound and sensor permission must be requested from a button tap
-  const audio = new (window.AudioContext || window.webkitAudioContext)();
+  audio = new (window.AudioContext || window.webkitAudioContext)();
   // Lets iPhones play sound even with the silent switch on
-  if (navigator.audioSession) navigator.audioSession.type = 'playback';
+  if (navigator.audioSession) navigator.audioSession.type = mic ? 'play-and-record' : 'playback';
   audio.resume();
   if (window.DeviceOrientationEvent && DeviceOrientationEvent.requestPermission) {
     const answer = await DeviceOrientationEvent.requestPermission();
@@ -200,24 +345,20 @@ $('start').onclick = async () => {
       return;
     }
   }
-  const tone = audio.createOscillator();
-  tone.type = 'sine';
-  gain = audio.createGain();
-  gain.gain.value = 0.01;
-  tone.frequency.value = 440;
-  tone.connect(gain).connect(audio.destination);
-  tone.start();
+  listening = true;
+  connectBeacons();
   $('start').hidden = true;
+  $('stop').hidden = false;
 
   // Your location stays on your phone. It is never sent anywhere.
-  navigator.geolocation.watchPosition(
+  watchId = navigator.geolocation.watchPosition(
     pos => me = { lat: pos.coords.latitude, lon: pos.coords.longitude },
     err => $('status').textContent = 'Location error: ' + err.message
   );
 
-  const event = 'ondeviceorientationabsolute' in window
+  tiltEvent = 'ondeviceorientationabsolute' in window
     ? 'deviceorientationabsolute' : 'deviceorientation';
-  window.addEventListener(event, onTilt);
+  window.addEventListener(tiltEvent, onTilt);
 };
 </script>
 </body>
