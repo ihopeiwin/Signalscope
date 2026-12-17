@@ -7,28 +7,52 @@
 <style>
   body { margin:0; padding:24px; font-family:system-ui,sans-serif; background:#0d1420; color:#f4e9d0; text-align:center; }
   button { font-size:1.3rem; padding:14px 28px; border:0; border-radius:40px; background:#e8a33d; color:#0d1420; }
-  #meter { width:180px; height:180px; margin:28px auto; border-radius:50%; background:#e8a33d; opacity:.1; }
+  #meter { position:relative; width:180px; height:180px; margin:28px auto; }
+  .half { position:absolute; top:0; width:90px; height:180px; box-sizing:border-box; border:6px solid #e8a33d; }
+  #left { left:0; border-right:0; border-radius:90px 0 0 90px; }
+  #right { left:90px; border-left:0; border-radius:0 90px 90px 0; }
+  .locked .half { border-color:#7de8a0; }
+  input { font-size:1rem; padding:10px; margin:4px; border-radius:8px; border:0; width:80%; max-width:300px; }
+  #beaconBox { margin-top:32px; border-top:1px solid #345; padding-top:12px; }
   p { font-size:1.1rem; }
 </style>
 </head>
 <body>
 <h1>Signalscope</h1>
 <button id="start">Start listening</button>
-<div id="meter"></div>
+<div id="meter"><div class="half" id="left"></div><div class="half" id="right"></div></div>
 <p id="status">Point with the TOP of your phone. Turn sound on.</p>
 <p id="target"></p>
 <p id="aim"></p>
 
+<div id="beaconBox">
+  <input id="name" placeholder="Your name" maxlength="20">
+  <input id="code" placeholder="Secret group code" type="password">
+  <p><button id="join">Join group</button> <button id="light" hidden>Light my beacon</button></p>
+  <p id="net">Practice mode: aiming at Tokyo.</p>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+
 <script>
-// The pretend beacon. Change these to test other places.
-const BEACON = { lat: 35.68, lon: 139.69 };   // Tokyo
+// Paste your two Supabase values between the quotes
+const SUPABASE_URL = '';
+const SUPABASE_KEY = '';   // the "publishable" (or "anon") key ONLY
+
+const PRACTICE = { name: 'Tokyo (practice)', lat: 35.68, lon: 139.69 };
+const MAX_BEACONS = 12;
+const LOCK = 4;                               // degrees
+const AUTO_OFF = 10 * 60 * 1000;              // beacons switch off after 10 minutes
 const BEAM_WIDTH = 25;                        // degrees. Bigger = more forgiving
 
 const rad = d => d * Math.PI / 180;
 const deg = r => r * 180 / Math.PI;
 const $ = id => document.getElementById(id);
 
-let target = null;       // direction to beacon, as [east, north, up]
+let me = null;           // your location
+let beacons = [];        // friends' lit beacons
+const myId = Math.random().toString(36).slice(2);
+let channel = null, lit = false, offTimer = null;
 let iosOffset = null;    // turns iPhone's angle into a compass angle
 let gain;
 
@@ -41,8 +65,8 @@ function direction(bearing, elevation) {
   ];
 }
 
-function aimAtBeacon(lat, lon) {
-  const p1 = rad(lat), p2 = rad(BEACON.lat), dLon = rad(BEACON.lon - lon);
+function aimAt(lat, lon, b) {
+  const p1 = rad(lat), p2 = rad(b.lat), dLon = rad(b.lon - lon);
 
   // Angle between you and the beacon, seen from Earth's center
   const h = Math.sin((p2 - p1) / 2) ** 2 +
@@ -55,9 +79,7 @@ function aimAtBeacon(lat, lon) {
   const bearing = (deg(Math.atan2(y, x)) + 360) % 360;
 
   const depression = central / 2;
-  target = direction(bearing, -depression);
-  $('target').textContent =
-    `Beacon: turn to ${bearing.toFixed(0)}°, aim ${depression.toFixed(0)}° below flat`;
+  return { name: b.name, bearing, depression, vector: direction(bearing, -depression) };
 }
 
 function onTilt(e) {
@@ -85,21 +107,91 @@ function onTilt(e) {
      Math.cos(rad(beta)) * Math.cos(rad(alpha)),
      Math.sin(rad(beta))
   ];
-  if (!target) return;
+  if (!me) return;
 
-  const dot = phone[0]*target[0] + phone[1]*target[1] + phone[2]*target[2];
-  const error = deg(Math.acos(Math.max(-1, Math.min(1, dot))));
-  const strength = Math.exp(-((error / BEAM_WIDTH) ** 2));
-
-  gain.gain.value = 0.01 + 0.3 * strength;
-  $('meter').style.opacity = 0.1 + 0.9 * strength;
-  $('status').textContent = strength > 0.8 ? 'Signal locked!' : 'Searching...';
-  $('aim').textContent = `You are ${error.toFixed(0)}° off`;
+  // Of all the lit beacons, find the one you are aiming closest to
+  let best = null;
+  for (const b of (beacons.length ? beacons : [PRACTICE])) {
+    const t = aimAt(me.lat, me.lon, b);
+    const dot = phone[0]*t.vector[0] + phone[1]*t.vector[1] + phone[2]*t.vector[2];
+    t.error = deg(Math.acos(Math.max(-1, Math.min(1, dot))));
+    if (!best || t.error < best.error) best = t;
+  }
+  show(best);
 }
+
+function show(best) {
+  const locked = best.error < LOCK;
+  // The halves start apart and meet when you are within LOCK degrees
+  const gap = locked ? 0 : 6 + Math.min(best.error, 90);
+  $('left').style.transform = `translateX(${-gap}px)`;
+  $('right').style.transform = `translateX(${gap}px)`;
+  $('meter').className = locked ? 'locked' : '';
+  gain.gain.value = 0.02 + 0.4 * Math.exp(-((best.error / BEAM_WIDTH) ** 2));
+  $('status').textContent = locked ? `Locked on ${best.name}!` : 'Searching...';
+  $('target').textContent =
+    `${best.name}: turn to ${best.bearing.toFixed(0)}°, aim ${best.depression.toFixed(0)}° below flat`;
+  $('aim').textContent = `You are ${best.error.toFixed(0)}° off`;
+}
+
+$('join').onclick = () => {
+  const code = $('code').value.trim(), name = $('name').value.trim();
+  if (!SUPABASE_URL || !SUPABASE_KEY) return $('net').textContent = 'Add your Supabase values to the file first.';
+  if (!name || code.length < 8) return $('net').textContent = 'Enter a name and a code of 8+ characters.';
+  const client = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+  channel = client.channel('scope-' + code, { config: { presence: { key: myId } } });
+  $('join').hidden = true;
+  $('net').textContent = 'Connecting...';
+  channel.on('presence', { event: 'sync' }, () => {
+    const all = Object.entries(channel.presenceState());
+    beacons = all.filter(([id]) => id !== myId).map(([, v]) => v[0]).slice(0, MAX_BEACONS);
+    $('net').textContent = (lit ? 'YOUR BEACON IS ON. ' : '') +
+      (beacons.length ? 'Lit: ' + beacons.map(b => b.name).join(', ') : 'No friends lit. Aiming at Tokyo.');
+  }).subscribe(state => {
+    if (state === 'SUBSCRIBED') {
+      $('light').hidden = false;
+      $('net').textContent = 'Joined. No friends lit yet.';
+    } else if (state !== 'CLOSED') {
+      $('net').textContent = 'Connection problem: ' + state;
+    }
+  });
+};
+
+async function putOut() {
+  clearTimeout(offTimer);
+  lit = false;
+  $('light').textContent = 'Light my beacon';
+  await channel.untrack();
+  $('net').textContent = 'Your beacon is off.';
+}
+
+$('light').onclick = () => {
+  if (lit) return putOut();
+  if (beacons.length >= MAX_BEACONS) return $('net').textContent = 'All 12 beacons are in use.';
+  $('net').textContent = 'Finding you...';
+  // Your location is only sent from here, when you light your beacon
+  const lightAt = async pos => {
+    lit = true;
+    $('light').textContent = 'Put out my beacon';
+    await channel.track({
+      name: $('name').value.trim(),
+      lat: +pos.coords.latitude.toFixed(3),   // about 100 m precision
+      lon: +pos.coords.longitude.toFixed(3)
+    });
+    offTimer = setTimeout(putOut, AUTO_OFF);
+    $('net').textContent = 'YOUR BEACON IS ON. Keep this page open.';
+  };
+  // Reuse the location we already have, if listening has started
+  if (me) return lightAt({ coords: { latitude: me.lat, longitude: me.lon } });
+  navigator.geolocation.getCurrentPosition(lightAt,
+    err => $('net').textContent = 'Location error: ' + err.message);
+};
 
 $('start').onclick = async () => {
   // Sound and sensor permission must be requested from a button tap
   const audio = new (window.AudioContext || window.webkitAudioContext)();
+  // Lets iPhones play sound even with the silent switch on
+  if (navigator.audioSession) navigator.audioSession.type = 'playback';
   audio.resume();
   if (window.DeviceOrientationEvent && DeviceOrientationEvent.requestPermission) {
     const answer = await DeviceOrientationEvent.requestPermission();
@@ -109,6 +201,7 @@ $('start').onclick = async () => {
     }
   }
   const tone = audio.createOscillator();
+  tone.type = 'sine';
   gain = audio.createGain();
   gain.gain.value = 0.01;
   tone.frequency.value = 440;
@@ -118,8 +211,8 @@ $('start').onclick = async () => {
 
   // Your location stays on your phone. It is never sent anywhere.
   navigator.geolocation.watchPosition(
-    pos => aimAtBeacon(pos.coords.latitude, pos.coords.longitude),
-    () => $('status').textContent = 'Could not get your location.'
+    pos => me = { lat: pos.coords.latitude, lon: pos.coords.longitude },
+    err => $('status').textContent = 'Location error: ' + err.message
   );
 
   const event = 'ondeviceorientationabsolute' in window
