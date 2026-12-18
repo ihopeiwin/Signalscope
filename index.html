@@ -4,6 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Signalscope</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta name="theme-color" content="#0d1420">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Signalscope">
 <style>
   body { margin:0; padding:24px; font-family:system-ui,sans-serif; background:#0d1420; color:#f4e9d0; text-align:center; }
   button { font-size:1.3rem; padding:14px 28px; border:0; border-radius:40px; background:#e8a33d; color:#0d1420; }
@@ -32,6 +38,8 @@
   <input id="name" placeholder="Your name" maxlength="20">
   <input id="code" placeholder="Secret group code" type="password">
   <p><button id="join">Join group</button> <button id="light" hidden>Light my beacon</button></p>
+  <p><button id="alerts" hidden>Turn on alerts</button></p>
+  <p id="alertNote" style="font-size:.95rem"></p>
   <p id="net">Join your group to find beacons.</p>
 </div>
 
@@ -41,6 +49,9 @@
 // Paste your two Supabase values between the quotes
 const SUPABASE_URL = 'https://dzoedcfxxxnbbihnckpr.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_WOltBlA-zygHyp7wYg66sg_Kw0DHhP6';   // the "publishable" (or "anon") key ONLY
+
+const VAPID_PUBLIC = 'BIHDPqfV1yHf2XTCmygUvMPzXck1IYGpSEmm6BuFufbJjHWpt0lKGkSK52xaybUiMd1g0IyYbEQ3BLGrnwPcSh8';   // public on purpose. The private half lives only in Supabase
+const ALERTS_URL = SUPABASE_URL + '/functions/v1/alerts';
 
 const MAX_BEACONS = 12;
 const LOCK = 10;                              // degrees
@@ -56,6 +67,81 @@ let beacons = [];        // friends' lit beacons
 const myId = Math.random().toString(36).slice(2);
 let channel = null, lit = false, offTimer = null;
 let iosOffset = null;    // turns iPhone's angle into a compass angle
+let groupHash = null;    // scrambled group code, the only thing the alert server ever sees
+
+// ---- Alerts (work even when the app is closed) ----
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+
+async function sha256(text) {
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return [...new Uint8Array(bytes)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+function keyBytes(base64url) {
+  const padded = (base64url + '='.repeat((4 - base64url.length % 4) % 4)).replace(/-/g, '+').replace(/_/g, '/');
+  return Uint8Array.from(atob(padded), c => c.charCodeAt(0));
+}
+
+async function callAlerts(body) {
+  const res = await fetch(ALERTS_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ group: groupHash, ...body })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'server said ' + res.status);
+  return data;
+}
+
+async function mySubscription() {
+  try {
+    const reg = await navigator.serviceWorker.getRegistration();
+    return reg ? await reg.pushManager.getSubscription() : null;
+  } catch (err) { return null; }
+}
+
+function alertsSupported() {
+  return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+}
+
+async function refreshAlertsButton() {
+  const sub = alertsSupported() ? await mySubscription() : null;
+  const on = sub && localStorage.getItem('alertsFor') === groupHash;
+  $('alerts').textContent = on ? 'Alerts are on (tap to turn off)' : 'Turn on alerts';
+}
+
+$('alerts').onclick = async () => {
+  const note = text => $('alertNote').textContent = text;
+  try {
+    if (!alertsSupported()) {
+      const iphone = /iPhone|iPad|iPod/.test(navigator.userAgent);
+      return note(iphone
+        ? 'On iPhone, alerts only work from the home screen: tap Share, then Add to Home Screen, then open Signalscope from there and try again.'
+        : 'This browser does not support alerts.');
+    }
+    const existing = await mySubscription();
+    if (existing && localStorage.getItem('alertsFor') === groupHash) {      // turn off
+      await callAlerts({ action: 'unsubscribe', endpoint: existing.endpoint });
+      await existing.unsubscribe();
+      localStorage.removeItem('alertsFor');
+      note('Alerts are off.');
+      return refreshAlertsButton();
+    }
+    const answer = await Notification.requestPermission();                  // turn on
+    if (answer !== 'granted') return note('Alerts are blocked. Allow notifications for Signalscope in your phone settings.');
+    const reg = await navigator.serviceWorker.ready;
+    const sub = existing || await reg.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: keyBytes(VAPID_PUBLIC)
+    });
+    await callAlerts({ action: 'subscribe', name: $('name').value.trim(), subscription: sub.toJSON() });
+    localStorage.setItem('alertsFor', groupHash);
+    note('Alerts are on. You will hear about beacons even with the app closed.');
+    refreshAlertsButton();
+  } catch (err) {
+    note('Alerts problem: ' + err.message);
+  }
+};
 
 // A direction is 3 numbers: how far east, north and up it points
 function direction(bearing, elevation) {
@@ -286,10 +372,17 @@ async function onSignal({ payload }) {
   }
 }
 
-$('join').onclick = () => {
+try {
+  $('name').value = localStorage.getItem('name') || '';
+  $('code').value = localStorage.getItem('code') || '';
+} catch (err) { /* storage blocked: you will just type them each time */ }
+
+$('join').onclick = async () => {
   const code = $('code').value.trim(), name = $('name').value.trim();
   if (!SUPABASE_URL || !SUPABASE_KEY) return $('net').textContent = 'Add your Supabase values to the file first.';
   if (!name || code.length < 8) return $('net').textContent = 'Enter a name and a code of 8+ characters.';
+  try { localStorage.setItem('name', name); localStorage.setItem('code', code); } catch (err) {}
+  groupHash = await sha256(code);
   const client = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
   channel = client.channel('scope-' + code, { config: { presence: { key: myId }, broadcast: { self: false } } });
   channel.on('broadcast', { event: 'sig' }, onSignal);
@@ -304,6 +397,8 @@ $('join').onclick = () => {
   }).subscribe((state, err) => {
     if (state === 'SUBSCRIBED') {
       $('light').hidden = false;
+      $('alerts').hidden = false;
+      refreshAlertsButton();
       $('net').textContent = 'Joined. No friends lit yet.';
     } else if (state !== 'CLOSED') {
       $('net').textContent = 'Connection problem: ' + state + ' ' + (err ? err.message : '');
@@ -333,7 +428,7 @@ $('light').onclick = async () => {
   // The mic is only on while your beacon is lit
   if (navigator.audioSession) navigator.audioSession.type = 'play-and-record';
   try {
-    mic = await navigator.mediaDevices.getUserMedia({ audio: { noiseSuppression: false } });
+    mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false } });
   } catch (err) {
     return $('net').textContent = 'Microphone error: ' + err.message;
   }
@@ -349,6 +444,11 @@ $('light').onclick = async () => {
     });
     offTimer = setTimeout(putOut, AUTO_OFF);
     $('net').textContent = 'YOUR BEACON IS ON. Keep this page open.';
+    // Alert friends' phones, even if their app is closed (not your own phone)
+    const mine = await mySubscription();
+    callAlerts({ action: 'notify', name: $('name').value.trim(), exclude: mine ? mine.endpoint : undefined })
+      .then(r => $('alertNote').textContent = r.sent ? `Alerted ${r.sent} friend${r.sent === 1 ? '' : 's'}.` : 'No friends have alerts on yet.')
+      .catch(err => $('alertNote').textContent = 'Could not send alerts: ' + err.message);
   };
   // Reuse the location we already have, if listening has started
   if (me) return lightAt({ coords: { latitude: me.lat, longitude: me.lon } });
