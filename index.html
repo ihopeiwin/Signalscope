@@ -40,6 +40,7 @@
   <p><button id="join">Join group</button> <button id="light" hidden>Light my beacon</button></p>
   <p><button id="alerts" hidden>Turn on alerts</button></p>
   <p id="alertNote" style="font-size:.95rem"></p>
+  <p id="beaconWarn" style="color:#e8a33d;font-weight:bold"></p>
   <p id="net">Join your group to find beacons.</p>
 </div>
 
@@ -413,17 +414,42 @@ function micOff() {
   if (navigator.audioSession) navigator.audioSession.type = 'playback';
 }
 
-async function putOut() {
+// If a message is given, it explains why the beacon went out
+async function putOut(message) {
   clearTimeout(offTimer);
+  clearTimeout(muteTimer);
   lit = false;
   micOff();
   $('light').textContent = 'Light my beacon';
-  await channel.untrack();
   $('net').textContent = 'Your beacon is off.';
+  $('beaconWarn').textContent = typeof message === 'string' ? message : '';
+  try { await channel.untrack(); } catch (err) { /* connection already gone */ }
 }
+
+// ---- Phones cut the microphone when you leave the app, so be honest about it ----
+const LOST = 'Your beacon switched off while the app was in the background. ' +
+  'Phones stop the microphone when you leave, and nothing here can stop that. ' +
+  'Tap "Light my beacon" to turn it on again.';
+let muteTimer = null, myPresence = null;
+
+function beaconHealthy() {
+  const track = mic && mic.getAudioTracks()[0];
+  return !!track && track.readyState === 'live' && !track.muted;
+}
+
+async function checkBeacon() {
+  // Sound can also be paused by the phone while you were away
+  if (audio && listening && audio.state !== 'running') audio.resume().catch(() => {});
+  if (!lit) return;
+  if (!beaconHealthy()) return putOut(LOST);
+  try { await channel.track(myPresence); } catch (err) { /* friends will see it again on reconnect */ }
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkBeacon(); });
+window.addEventListener('pageshow', checkBeacon);
 
 $('light').onclick = async () => {
   if (lit) return putOut();
+  $('beaconWarn').textContent = '';
   if (beacons.length >= MAX_BEACONS) return $('net').textContent = 'All 12 beacons are in use.';
   // The mic is only on while your beacon is lit
   if (navigator.audioSession) navigator.audioSession.type = 'play-and-record';
@@ -432,17 +458,23 @@ $('light').onclick = async () => {
   } catch (err) {
     return $('net').textContent = 'Microphone error: ' + err.message;
   }
+  // If the phone mutes or ends the mic (leaving the app, a phone call), the beacon is not really on
+  const track = mic.getAudioTracks()[0];
+  track.onmute = () => { muteTimer = setTimeout(() => lit && !beaconHealthy() && putOut(LOST), 15000); };
+  track.onunmute = () => clearTimeout(muteTimer);
+  track.onended = () => lit && putOut(LOST);
   $('net').textContent = 'Finding you...';
   // Your location is only sent from here, when you light your beacon
   const lightAt = async pos => {
     lit = true;
     $('light').textContent = 'Put out my beacon';
-    await channel.track({
+    myPresence = {
       name: $('name').value.trim(),
       lat: +pos.coords.latitude.toFixed(3),   // about 100 m precision
       lon: +pos.coords.longitude.toFixed(3)
-    });
-    offTimer = setTimeout(putOut, AUTO_OFF);
+    };
+    await channel.track(myPresence);
+    offTimer = setTimeout(() => putOut('Your beacon switched off after 10 minutes. Tap "Light my beacon" to turn it on again.'), AUTO_OFF);
     $('net').textContent = 'YOUR BEACON IS ON. Keep this page open.';
     // Alert friends' phones, even if their app is closed (not your own phone)
     const mine = await mySubscription();
