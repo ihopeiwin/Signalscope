@@ -7,14 +7,11 @@ self.addEventListener('push', event => {
   let data = {};
   try { data = event.data.json(); } catch (err) { /* show a plain alert anyway */ }
 
-  const name = data.name || 'A friend';
   const when = data.at ? new Date(data.at) : new Date();
-  // Formatted on the phone, so it is in your own time zone
-  const time = when.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 
   // iPhones require every alert to be shown, so we always show one
   event.waitUntil(self.registration.showNotification('Beacon lit', {
-    body: `${name} lit a beacon at ${time}. Tap to listen.`,
+    body: 'A beacon has been lit',
     tag: data.tag || 'beacon',
     icon: 'icon-192.png',
     timestamp: when.getTime()

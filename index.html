@@ -11,13 +11,22 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Signalscope">
 <style>
-  body { margin:0; padding:24px; font-family:system-ui,sans-serif; background:#0d1420; color:#f4e9d0; text-align:center; }
+  body { overflow-x:hidden; margin:0; padding:24px; font-family:system-ui,sans-serif; background:#0d1420; color:#f4e9d0; text-align:center; }
   button { font-size:1.3rem; padding:14px 28px; border:0; border-radius:40px; background:#e8a33d; color:#0d1420; }
-  #meter { position:relative; width:180px; height:180px; margin:28px auto; }
-  .half { position:absolute; top:0; width:90px; height:180px; box-sizing:border-box; border:6px solid #e8a33d; }
-  #left { left:0; border-right:0; border-radius:90px 0 0 90px; }
-  #right { left:90px; border-left:0; border-radius:0 90px 90px 0; }
-  .locked .half { border-color:#7de8a0; }
+  #meter { position:relative; width:280px; height:280px; margin:8px auto; }
+  .ring path { fill:none; stroke:#8a93a3; stroke-width:12; stroke-linecap:round; transition:stroke .15s; }
+  .ring .glow { stroke-width:22; stroke-opacity:0; stroke-linecap:butt; }   /* soft halo: a fat faint line, flat-ended so the halves don't double up */
+  .ring .half { transition:transform .08s linear; }
+  .ring.far path { stroke:#ff5a52; }
+  .ring.near path { stroke:#ffffff; }
+  .ring.locked path { stroke:#7de8a0; }
+  .ring.locked .glow { stroke-opacity:.25; animation:flash .35s ease-out; }
+  /* Snapping shut: the halves overshoot a touch and settle, and the ring pops */
+  .ring.locked .half { transition:transform .28s cubic-bezier(.2,2.2,.4,1); }
+  .ring.locked { animation:click .35s ease-out; transform-origin:140px 140px; }
+  @keyframes click { 0% { transform:scale(1); } 35% { transform:scale(1.07); } 100% { transform:scale(1); } }
+  @keyframes flash { 0% { stroke-opacity:0; } 35% { stroke-opacity:.8; } 100% { stroke-opacity:.25; } }
+  #light.on { background:#7de8a0; }
   input { font-size:1rem; padding:10px; margin:4px; border-radius:8px; border:0; width:80%; max-width:300px; }
   #beaconBox { margin-top:32px; border-top:1px solid #345; padding-top:12px; }
   p { font-size:1.1rem; }
@@ -27,12 +36,10 @@
 <body>
 <h1>Signalscope</h1>
 <button id="start">Start listening</button> <button id="stop" hidden>Stop listening</button>
-<div id="meter"><div class="half" id="left"></div><div class="half" id="right"></div></div>
+<div id="meter"><svg id="rings" width="280" height="280" viewBox="0 0 280 280" style="overflow:visible"></svg></div>
 <p id="distance"></p>
 <button id="hold" hidden>Lock orientation</button>
-<p id="status">Point your back camera at a friend. Turn sound on. Headphones help.</p>
-<p id="target"></p>
-<p id="aim"></p>
+<p id="status"></p>
 
 <div id="beaconBox">
   <input id="name" placeholder="Your name" maxlength="20">
@@ -40,7 +47,6 @@
   <p><button id="join">Join group</button> <button id="light" hidden>Light my beacon</button></p>
   <p><button id="alerts" hidden>Turn on alerts</button></p>
   <p id="alertNote" style="font-size:.95rem"></p>
-  <p id="beaconWarn" style="color:#e8a33d;font-weight:bold"></p>
   <p id="net">Join your group to find beacons.</p>
 </div>
 
@@ -55,7 +61,12 @@ const VAPID_PUBLIC = 'BIHDPqfV1yHf2XTCmygUvMPzXck1IYGpSEmm6BuFufbJjHWpt0lKGkSK52
 const ALERTS_URL = SUPABASE_URL + '/functions/v1/rapid-processor';
 
 const MAX_BEACONS = 12;
-const LOCK = 10;                              // degrees
+const LOCK = 10;                              // degrees: green and "clicked" at this aim or closer
+const LOCK_STICKY = 2;                        // degrees of grace so a shaky compass doesn't flicker (0 = exact)
+const CIRCLE_NEAR = 1000;                     // meters: the circle is biggest at this distance or closer
+const CIRCLE_FAR = 20000000;                  // meters: smallest at this distance or farther (half the Earth)
+const CIRCLE_BIG = 120, CIRCLE_SMALL = 34, CIRCLE_DEFAULT = 78;   // radius in pixels
+const FAR = 100;                              // degrees: red at this aim or worse
 const AUTO_OFF = 10 * 60 * 1000;              // beacons switch off after 10 minutes
 const ICE = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
 
@@ -183,7 +194,7 @@ function onTilt(e) {
       iosOffset = (360 - e.webkitCompassHeading) - alpha;
     }
     if (iosOffset === null) {
-      $('status').textContent = 'Hold your phone flat for a second.';
+      $('status').textContent = 'Calibrating...';
       return;
     }
     alpha += iosOffset;
@@ -229,33 +240,103 @@ function loudness(error) {
   return 0.05 + 0.95 * (30 - error) / 30;
 }
 
+// ---- One circle for every lit beacon, all centered on the same spot ----
+const SVGNS = 'http://www.w3.org/2000/svg';
+const RING_SPACING = 14;      // pixels: circles keep at least this much room, so none hides another
+const RING_MAX = 128;         // pixels: the biggest radius any circle may reach
+const rings = {};             // beacon id -> its circle
+
+// Closer beacons get a bigger circle. Distances are huge, so the size follows the log of the distance
+function circleRadius(meters) {
+  const t = Math.log(Math.max(meters, CIRCLE_NEAR) / CIRCLE_NEAR) / Math.log(CIRCLE_FAR / CIRCLE_NEAR);
+  return CIRCLE_BIG - Math.min(1, t) * (CIRCLE_BIG - CIRCLE_SMALL);
+}
+
+function newRing(radius) {
+  const g = document.createElementNS(SVGNS, 'g');
+  const half = sweep => {
+    const h = document.createElementNS(SVGNS, 'g');
+    h.setAttribute('class', 'half');
+    const glow = document.createElementNS(SVGNS, 'path');
+    glow.setAttribute('class', 'glow');
+    const line = document.createElementNS(SVGNS, 'path');
+    h.append(glow, line);
+    g.append(h);
+    return { h, paths: [glow, line], sweep };
+  };
+  $('rings').append(g);
+  return { g, left: half(0), right: half(1), radius, drawn: performance.now(), wasLocked: false };
+}
+
+// Draws one circle: easing toward its size, with its two halves `gap` pixels apart
+function drawRing(ring, target, gap, cls) {
+  const now = performance.now();
+  ring.radius += (target - ring.radius) * (1 - Math.exp(-(now - ring.drawn) / 120));
+  ring.drawn = now;
+  const top = 140 - ring.radius, bottom = 140 + ring.radius;
+  for (const side of [ring.left, ring.right]) {
+    const d = `M140 ${top} A${ring.radius} ${ring.radius} 0 0 ${side.sweep} 140 ${bottom}`;
+    side.paths.forEach(p => p.setAttribute('d', d));
+  }
+  ring.left.h.style.transform = `translateX(${-gap}px)`;
+  ring.right.h.style.transform = `translateX(${gap}px)`;
+  ring.g.setAttribute('class', 'ring ' + cls);
+}
+
+// How far apart the halves may travel. Big circles get less room, so they never run off the screen
+function maxGap(radius) { return Math.max(40, Math.min(96, 168 - radius)); }
+
+function dropRings(keep) {
+  for (const id of Object.keys(rings)) {
+    if (!keep.includes(id)) { rings[id].g.remove(); delete rings[id]; }
+  }
+}
+
+// Sizes for all circles at once: by distance, but never stacked on top of each other
+function ringSizes(seen) {
+  const list = seen.map(t => ({ id: t.id, r: circleRadius(t.meters), meters: t.meters }))
+                   .sort((a, b) => a.r - b.r || a.meters - b.meters);
+  const spacing = Math.min(RING_SPACING, (CIRCLE_BIG - CIRCLE_SMALL) / Math.max(1, list.length - 1));
+  for (let i = 1; i < list.length; i++) list[i].r = Math.max(list[i].r, list[i - 1].r + spacing);
+  const biggest = list[list.length - 1].r;
+  if (biggest > RING_MAX) {     // squeeze them all so they still fit
+    for (const item of list) {
+      item.r = CIRCLE_SMALL + (item.r - CIRCLE_SMALL) * (RING_MAX - CIRCLE_SMALL) / (biggest - CIRCLE_SMALL);
+    }
+  }
+  return Object.fromEntries(list.map(item => [item.id, item.r]));
+}
+
 function quiet(message) {
   for (const link of Object.values(incoming)) if (link.gain) link.gain.gain.value = 0;
-  $('left').style.transform = 'translateX(-96px)';
-  $('right').style.transform = 'translateX(96px)';
-  $('meter').className = '';
+  dropRings(['idle']);                                   // nothing to find: one grey, open circle
+  rings.idle = rings.idle || newRing(CIRCLE_DEFAULT);
+  drawRing(rings.idle, CIRCLE_DEFAULT, maxGap(CIRCLE_DEFAULT), 'idle');
   $('status').textContent = message;
-  $('distance').textContent = $('target').textContent = $('aim').textContent = '';
+  $('distance').textContent = '';
 }
 
 function show(seen) {
-  const best = seen[0];
-  const locked = best.error < LOCK;
-  // The halves start apart and meet when you are within LOCK degrees
-  const gap = locked ? 0 : 6 + Math.min(best.error, 90);
-  $('left').style.transform = `translateX(${-gap}px)`;
-  $('right').style.transform = `translateX(${gap}px)`;
-  $('meter').className = locked ? 'locked' : '';
-  $('status').textContent = locked ? `Locked on ${best.name}!` : 'Searching...';
+  dropRings(seen.map(t => t.id));
+  const sizes = ringSizes(seen);
+  const locked = [];
+  for (const t of seen) {
+    const ring = rings[t.id] || (rings[t.id] = newRing(sizes[t.id]));
+    // A little grace on the way out, so a shaky compass doesn't make the circle flicker
+    const isLocked = t.error <= LOCK || (ring.wasLocked && t.error <= LOCK + LOCK_STICKY);
+    ring.wasLocked = isLocked;
+    if (isLocked) locked.push(t.name);
+    // The halves start apart and meet when you are within LOCK degrees
+    const gap = isLocked ? 0 : 6 + Math.min(t.error, 90) / 90 * (maxGap(sizes[t.id]) - 6);
+    drawRing(ring, sizes[t.id], gap, isLocked ? 'locked' : t.error >= FAR ? 'far' : 'near');
+  }
+  $('status').textContent = locked.length ? `Locked on ${new Intl.ListFormat('en').format(locked)}!` : 'Searching...';
   // Show the closest aim, plus anyone else within 30 degrees
   $('distance').textContent = seen.filter((t, i) => i === 0 || t.error < 30).map(t => {
     const link = incoming[t.id];
     const audioState = link && link.gain ? '' : ' (audio connecting)';
     return `${t.name}: ${Math.round(t.meters).toLocaleString()} m${audioState}`;
   }).join('\n');
-  $('target').textContent =
-    `${best.name}: turn to ${best.bearing.toFixed(0)}°, aim ${best.depression.toFixed(0)}° below flat`;
-  $('aim').textContent = `You are ${best.error.toFixed(0)}° off`;
 }
 
 // ---- Locking your orientation ----
@@ -392,15 +473,13 @@ $('join').onclick = async () => {
   channel.on('presence', { event: 'sync' }, () => {
     const all = Object.entries(channel.presenceState());
     beacons = all.filter(([id]) => id !== myId).map(([id, v]) => ({ ...v[0], id })).slice(0, MAX_BEACONS);
-    $('net').textContent = (lit ? 'YOUR BEACON IS ON. ' : '') +
-      (beacons.length ? 'Lit: ' + beacons.map(b => b.name).join(', ') : 'No friends lit.');
     connectBeacons();
   }).subscribe((state, err) => {
     if (state === 'SUBSCRIBED') {
       $('light').hidden = false;
       $('alerts').hidden = false;
       refreshAlertsButton();
-      $('net').textContent = 'Joined. No friends lit yet.';
+      $('net').textContent = 'Joined.';
     } else if (state !== 'CLOSED') {
       $('net').textContent = 'Connection problem: ' + state + ' ' + (err ? err.message : '');
     }
@@ -414,22 +493,18 @@ function micOff() {
   if (navigator.audioSession) navigator.audioSession.type = 'playback';
 }
 
-// If a message is given, it explains why the beacon went out
-async function putOut(message) {
+async function putOut() {
   clearTimeout(offTimer);
   clearTimeout(muteTimer);
   lit = false;
   micOff();
   $('light').textContent = 'Light my beacon';
-  $('net').textContent = 'Your beacon is off.';
-  $('beaconWarn').textContent = typeof message === 'string' ? message : '';
+  $('light').classList.remove('on');
+  $('net').textContent = '';
   try { await channel.untrack(); } catch (err) { /* connection already gone */ }
 }
 
-// ---- Phones cut the microphone when you leave the app, so be honest about it ----
-const LOST = 'Your beacon switched off while the app was in the background. ' +
-  'Phones stop the microphone when you leave, and nothing here can stop that. ' +
-  'Tap "Light my beacon" to turn it on again.';
+// ---- Phones cut the microphone when you leave the app, so switch the beacon off to match ----
 let muteTimer = null, myPresence = null;
 
 function beaconHealthy() {
@@ -441,7 +516,7 @@ async function checkBeacon() {
   // Sound can also be paused by the phone while you were away
   if (audio && listening && audio.state !== 'running') audio.resume().catch(() => {});
   if (!lit) return;
-  if (!beaconHealthy()) return putOut(LOST);
+  if (!beaconHealthy()) return putOut();
   try { await channel.track(myPresence); } catch (err) { /* friends will see it again on reconnect */ }
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) checkBeacon(); });
@@ -449,7 +524,6 @@ window.addEventListener('pageshow', checkBeacon);
 
 $('light').onclick = async () => {
   if (lit) return putOut();
-  $('beaconWarn').textContent = '';
   if (beacons.length >= MAX_BEACONS) return $('net').textContent = 'All 12 beacons are in use.';
   // The mic is only on while your beacon is lit
   if (navigator.audioSession) navigator.audioSession.type = 'play-and-record';
@@ -460,26 +534,27 @@ $('light').onclick = async () => {
   }
   // If the phone mutes or ends the mic (leaving the app, a phone call), the beacon is not really on
   const track = mic.getAudioTracks()[0];
-  track.onmute = () => { muteTimer = setTimeout(() => lit && !beaconHealthy() && putOut(LOST), 15000); };
+  track.onmute = () => { muteTimer = setTimeout(() => lit && !beaconHealthy() && putOut(), 15000); };
   track.onunmute = () => clearTimeout(muteTimer);
-  track.onended = () => lit && putOut(LOST);
+  track.onended = () => lit && putOut();
   $('net').textContent = 'Finding you...';
   // Your location is only sent from here, when you light your beacon
   const lightAt = async pos => {
     lit = true;
     $('light').textContent = 'Put out my beacon';
+    $('light').classList.add('on');
     myPresence = {
       name: $('name').value.trim(),
       lat: +pos.coords.latitude.toFixed(3),   // about 100 m precision
       lon: +pos.coords.longitude.toFixed(3)
     };
     await channel.track(myPresence);
-    offTimer = setTimeout(() => putOut('Your beacon switched off after 10 minutes. Tap "Light my beacon" to turn it on again.'), AUTO_OFF);
-    $('net').textContent = 'YOUR BEACON IS ON. Keep this page open.';
+    offTimer = setTimeout(putOut, AUTO_OFF);
+    $('net').textContent = '';
     // Alert friends' phones, even if their app is closed (not your own phone)
     const mine = await mySubscription();
     callAlerts({ action: 'notify', name: $('name').value.trim(), exclude: mine ? mine.endpoint : undefined })
-      .then(r => $('alertNote').textContent = r.sent ? `Alerted ${r.sent} friend${r.sent === 1 ? '' : 's'}.` : 'No friends have alerts on yet.')
+      .then(() => { $('alertNote').textContent = ''; })
       .catch(err => $('alertNote').textContent = 'Could not send alerts: ' + err.message);
   };
   // Reuse the location we already have, if listening has started
