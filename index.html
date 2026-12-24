@@ -16,8 +16,10 @@
   @font-face { font-family:'Space Mono'; src:url('SpaceMono-Regular.woff2') format('woff2'); font-weight:400; font-display:swap; }
   @font-face { font-family:'Space Mono'; src:url('SpaceMono-Bold.woff2') format('woff2'); font-weight:700; font-display:swap; }
   button, input { font-family:inherit; }
-  body { overflow-x:hidden; margin:0; padding:16px max(16px, env(safe-area-inset-right)) 16px max(16px, env(safe-area-inset-left)); font-family:'Space Mono',ui-monospace,monospace; background:#0d1420; color:#f4e9d0; text-align:center; }
-  button { font-size:1.3rem; padding:14px 28px; border:0; border-radius:40px; background:#e8a33d; color:#0d1420; }
+  body { overflow-x:hidden; margin:0; padding:16px max(16px, env(safe-area-inset-right)) 16px max(16px, env(safe-area-inset-left)); font-family:'Space Mono',ui-monospace,monospace; background:#05080f; color:#f4e9d0; text-align:center; }
+  /* Starfield behind everything; a fixed layer works on iPhone, where background-attachment:fixed does not */
+  body::before { content:''; position:fixed; inset:0; z-index:-1; background:#05080f url('space-background.webp') center / cover no-repeat; }
+  button { font-size:1.3rem; padding:14px 28px; border:0; border-radius:40px; background:rgb(255,148,25); color:#0d1420; }
   #meter { position:relative; width:min(280px, 100%); aspect-ratio:1; margin:8px auto; }
   #rings { display:block; width:100%; height:100%; overflow:visible; }
   .row { margin:10px 0; }
