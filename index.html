@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Signalscope</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
@@ -11,11 +11,14 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Signalscope">
 <style>
-  body { overflow-x:hidden; margin:0; padding:24px; font-family:system-ui,sans-serif; background:#0d1420; color:#f4e9d0; text-align:center; }
+  body { overflow-x:hidden; margin:0; padding:16px max(16px, env(safe-area-inset-right)) 16px max(16px, env(safe-area-inset-left)); font-family:system-ui,sans-serif; background:#0d1420; color:#f4e9d0; text-align:center; }
   button { font-size:1.3rem; padding:14px 28px; border:0; border-radius:40px; background:#e8a33d; color:#0d1420; }
-  #meter { position:relative; width:280px; height:280px; margin:8px auto; }
-  .ring path { fill:none; stroke:#8a93a3; stroke-width:12; stroke-linecap:round; transition:stroke .15s; }
-  .ring .glow { stroke-width:22; stroke-opacity:0; stroke-linecap:butt; }   /* soft halo: a fat faint line, flat-ended so the halves don't double up */
+  #meter { position:relative; width:min(280px, 100%); aspect-ratio:1; margin:8px auto; }
+  #rings { display:block; width:100%; height:100%; overflow:visible; }
+  .row { margin:10px 0; }
+  h1 { margin:8px 0; font-size:1.7rem; }
+  .ring path { fill:none; stroke:#8a93a3; stroke-width:4; stroke-linecap:round; transition:stroke .15s; }
+  .ring .glow { stroke-width:10; stroke-opacity:0; stroke-linecap:butt; }   /* soft halo: a fat faint line, flat-ended so the halves don't double up */
   .ring .half { transition:transform .08s linear; }
   .ring.far path { stroke:#ff5a52; }
   .ring.near path { stroke:#ffffff; }
@@ -28,24 +31,47 @@
   @keyframes flash { 0% { stroke-opacity:0; } 35% { stroke-opacity:.8; } 100% { stroke-opacity:.25; } }
   #light.on { background:#7de8a0; }
   input { font-size:1rem; padding:10px; margin:4px; border-radius:8px; border:0; width:80%; max-width:300px; }
-  #beaconBox { margin-top:32px; border-top:1px solid #345; padding-top:12px; }
+  #beaconBox { margin-top:14px; border-top:1px solid #345; padding-top:12px; }
   p { font-size:1.1rem; }
   #distance { white-space:pre-line; font-size:1.4rem; }
+  [hidden] { display:none !important; }
+  #play button, #beaconBox button { display:block; margin:10px auto; }
+  /* Held sideways: the circles get the full width, and the buttons line up in a row */
+  @media (orientation: landscape) {
+    body { padding-top:8px; padding-bottom:8px; }
+    h1 { margin:0 0 2px; font-size:1.3rem; }
+    #meter { width:min(280px, 46vh); margin:2px auto; }
+    button { font-size:1rem; padding:8px 18px; }
+    p { font-size:1rem; margin:.3em 0; }
+    #distance { font-size:1.1rem; }
+    #play, #beaconBox { display:flex; flex-wrap:wrap; justify-content:center; align-items:center; gap:8px 12px; }
+    #play button, #beaconBox button { margin:2px 0; }
+    #beaconBox { margin-top:6px; padding-top:8px; }
+    #beaconBox input { flex:1 1 180px; max-width:260px; margin:0; padding:8px; }
+    #beaconBox p { flex-basis:100%; }
+  }
 </style>
 </head>
 <body>
-<h1>Signalscope</h1>
-<button id="start">Start listening</button> <button id="stop" hidden>Stop listening</button>
-<div id="meter"><svg id="rings" width="280" height="280" viewBox="0 0 280 280" style="overflow:visible"></svg></div>
-<p id="distance"></p>
-<button id="hold" hidden>Lock orientation</button>
+<div id="lens">
+  <h1>Signalscope</h1>
+  <div id="meter"><svg id="rings" viewBox="0 0 280 280"></svg></div>
+  <p id="distance"></p>
+</div>
+
+<div id="play">
+  <button id="start">Start listening</button>
+  <button id="stop" hidden>Stop listening</button>
+  <button id="hold" hidden>Lock orientation</button>
+  <button id="light" hidden>Light my beacon</button>
+</div>
 <p id="status"></p>
 
 <div id="beaconBox">
   <input id="name" placeholder="Your name" maxlength="20">
   <input id="code" placeholder="Secret group code" type="password">
-  <p><button id="join">Join group</button> <button id="light" hidden>Light my beacon</button></p>
-  <p><button id="alerts" hidden>Turn on alerts</button></p>
+  <button id="join">Join group</button>
+  <button id="alerts" hidden>Turn on alerts</button>
   <p id="alertNote" style="font-size:.95rem"></p>
   <p id="net">Join your group to find beacons.</p>
 </div>
@@ -67,6 +93,7 @@ const CIRCLE_NEAR = 1000;                     // meters: the circle is biggest a
 const CIRCLE_FAR = 20000000;                  // meters: smallest at this distance or farther (half the Earth)
 const CIRCLE_BIG = 120, CIRCLE_SMALL = 34, CIRCLE_DEFAULT = 78;   // radius in pixels
 const FAR = 100;                              // degrees: red at this aim or worse
+const VANISH = 120;                           // degrees: a circle is gone from the screen at this aim or worse
 const AUTO_OFF = 10 * 60 * 1000;              // beacons switch off after 10 minutes
 const ICE = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
 
@@ -242,7 +269,7 @@ function loudness(error) {
 
 // ---- One circle for every lit beacon, all centered on the same spot ----
 const SVGNS = 'http://www.w3.org/2000/svg';
-const RING_SPACING = 14;      // pixels: circles keep at least this much room, so none hides another
+const RING_SPACING = 8;       // pixels: circles keep at least this much room, so none hides another
 const RING_MAX = 128;         // pixels: the biggest radius any circle may reach
 const rings = {};             // beacon id -> its circle
 
@@ -283,8 +310,14 @@ function drawRing(ring, target, gap, cls) {
   ring.g.setAttribute('class', 'ring ' + cls);
 }
 
-// How far apart the halves may travel. Big circles get less room, so they never run off the screen
-function maxGap(radius) { return Math.max(40, Math.min(96, 168 - radius)); }
+// How far apart the halves may travel: out to the edge of the screen when you are VANISH degrees off
+function maxGap(radius, room) { return Math.max(40, room - radius - 6); }
+
+// Half the width available to the circles, measured in the circles' own units
+function roomUnits() {
+  const scale = ($('meter').clientWidth / 280) || 1;
+  return $('lens').clientWidth / 2 / scale;
+}
 
 function dropRings(keep) {
   for (const id of Object.keys(rings)) {
@@ -311,24 +344,27 @@ function quiet(message) {
   for (const link of Object.values(incoming)) if (link.gain) link.gain.gain.value = 0;
   dropRings(['idle']);                                   // nothing to find: one grey, open circle
   rings.idle = rings.idle || newRing(CIRCLE_DEFAULT);
-  drawRing(rings.idle, CIRCLE_DEFAULT, maxGap(CIRCLE_DEFAULT), 'idle');
+  drawRing(rings.idle, CIRCLE_DEFAULT, maxGap(CIRCLE_DEFAULT, roomUnits()), 'idle');
   $('status').textContent = message;
   $('distance').textContent = '';
 }
 
 function show(seen) {
-  dropRings(seen.map(t => t.id));
   const sizes = ringSizes(seen);
-  const locked = [];
+  const locked = [], room = roomUnits();
+  // Anything aimed VANISH degrees or more away is gone from the screen entirely
+  dropRings(seen.filter(t => t.error < VANISH).map(t => t.id));
   for (const t of seen) {
+    if (t.error >= VANISH) continue;
     const ring = rings[t.id] || (rings[t.id] = newRing(sizes[t.id]));
     // A little grace on the way out, so a shaky compass doesn't make the circle flicker
     const isLocked = t.error <= LOCK || (ring.wasLocked && t.error <= LOCK + LOCK_STICKY);
     ring.wasLocked = isLocked;
     if (isLocked) locked.push(t.name);
     // The halves start apart and meet when you are within LOCK degrees
-    const gap = isLocked ? 0 : 6 + Math.min(t.error, 90) / 90 * (maxGap(sizes[t.id]) - 6);
+    const gap = isLocked ? 0 : 6 + t.error / VANISH * (maxGap(sizes[t.id], room) - 6);
     drawRing(ring, sizes[t.id], gap, isLocked ? 'locked' : t.error >= FAR ? 'far' : 'near');
+    ring.g.style.opacity = t.error > VANISH - 10 ? (VANISH - t.error) / 10 : 1;   // fade out over the last 10 degrees
   }
   $('status').textContent = locked.length ? `Locked on ${new Intl.ListFormat('en').format(locked)}!` : 'Searching...';
   // Show the closest aim, plus anyone else within 30 degrees
@@ -583,6 +619,8 @@ $('stop').onclick = () => {
 };
 
 $('start').onclick = async () => {
+  // Android (installed app) honors this. iPhones ignore it, so there you must turn the phone yourself
+  try { screen.orientation.lock('landscape').catch(() => {}); } catch (err) { /* not allowed here */ }
   // Sound and sensor permission must be requested from a button tap
   audio = new (window.AudioContext || window.webkitAudioContext)();
   // Lets iPhones play sound even with the silent switch on
@@ -591,7 +629,7 @@ $('start').onclick = async () => {
   if (window.DeviceOrientationEvent && DeviceOrientationEvent.requestPermission) {
     const answer = await DeviceOrientationEvent.requestPermission();
     if (answer !== 'granted') {
-      $('status').textContent = 'Motion access was denied.';
+      $('net').textContent = 'Motion access was denied.';
       return;
     }
   }
@@ -603,7 +641,7 @@ $('start').onclick = async () => {
   // Your location stays on your phone. It is never sent anywhere.
   watchId = navigator.geolocation.watchPosition(
     pos => me = { lat: pos.coords.latitude, lon: pos.coords.longitude },
-    err => $('status').textContent = 'Location error: ' + err.message
+    err => $('net').textContent = 'Location error: ' + err.message
   );
 
   tiltEvent = 'ondeviceorientationabsolute' in window
