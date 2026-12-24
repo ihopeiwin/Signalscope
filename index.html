@@ -268,10 +268,11 @@ function update() {
 }
 
 // Silent past 90 degrees, very quiet until 30, then swells to full
+const MASTER_VOLUME = 1; // fiddle with this: 1 = normal, 2 = twice as loud, 0.5 = half
 function loudness(error) {
   if (error >= 90) return 0;
-  if (error >= 30) return 0.05 * (90 - error) / 60;
-  return 0.05 + 0.95 * (30 - error) / 30;
+  if (error >= 30) return MASTER_VOLUME * 0.05 * (90 - error) / 60;
+  return MASTER_VOLUME * (0.05 + 0.95 * (30 - error) / 30);
 }
 
 // ---- One circle for every lit beacon, all centered on the same spot ----
