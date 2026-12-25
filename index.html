@@ -574,7 +574,7 @@ $('light').onclick = async () => {
   if (lit) return putOut();
   if (beacons.length >= MAX_BEACONS) return $('net').textContent = 'All 12 beacons are in use.';
   // The mic is only on while your beacon is lit
-  if (navigator.audioSession) navigator.audioSession.type = 'play-and-record';
+  if (navigator.audioSession) navigator.audioSession.type = 'playback'; // never call mode
   try {
     mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false } });
   } catch (err) {
@@ -635,9 +635,9 @@ $('start').onclick = async () => {
   try { screen.orientation.lock('landscape').catch(() => {}); } catch (err) { /* not allowed here */ }
   // Sound and sensor permission must be requested from a button tap
   audio = new (window.AudioContext || window.webkitAudioContext)();
-  // Always use call-style audio on iPhones, so the volume is the same whether or not your beacon is lit
-  // (and sound plays even with the silent switch on). Meant for headphones.
-  if (navigator.audioSession) navigator.audioSession.type = 'play-and-record';
+  // Never call mode: normal media playback on iPhones (music stays music, volume doesn't jump,
+  // and sound plays even with the silent switch on)
+  if (navigator.audioSession) navigator.audioSession.type = 'playback';
   audio.resume();
   if (window.DeviceOrientationEvent && DeviceOrientationEvent.requestPermission) {
     const answer = await DeviceOrientationEvent.requestPermission();
