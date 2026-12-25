@@ -371,10 +371,11 @@ function show(seen) {
     const isLocked = t.error <= LOCK || (ring.wasLocked && t.error <= LOCK + LOCK_STICKY);
     ring.wasLocked = isLocked;
     if (isLocked) locked.push(t.name);
-    // The halves start apart and meet when you are within LOCK degrees
-    const gap = isLocked ? 0 : 6 + t.error / VANISH * (maxGap(sizes[t.id], room) - 6);
+    // Straight line: halves together at 0 degrees, almost at the screen edge at VANISH degrees.
+    // Inside LOCK degrees they stay fully together (a complete circle).
+    const gap = isLocked ? 0 : t.error / VANISH * maxGap(sizes[t.id], room);
     drawRing(ring, sizes[t.id], gap, isLocked ? 'locked' : t.error >= FAR ? 'far' : 'near');
-    ring.g.style.opacity = t.error > VANISH - 10 ? (VANISH - t.error) / 10 : 1;   // fade out over the last 10 degrees
+    ring.g.style.opacity = 1;
   }
   $('status').textContent = locked.length ? `Locked on ${new Intl.ListFormat('en').format(locked)}!` : 'Searching...';
   // Show the closest aim, plus anyone else within 30 degrees
