@@ -79,8 +79,8 @@
   <input id="name" placeholder="Your name" maxlength="20">
   <input id="code" placeholder="Secret group code" type="password">
   <button id="join">Join group</button>
-  <button id="reset" class="tiny" hidden>Change name or group</button>
   <button id="alerts" hidden>Turn on alerts</button>
+  <button id="reset" class="tiny" hidden>Change name or group</button>
   <p id="alertNote" style="font-size:.95rem"></p>
   <p id="net">Join your group to find beacons.</p>
 </div>
@@ -270,7 +270,7 @@ function update() {
 }
 
 // Silent past 90 degrees, very quiet until 30, then swells to full
-const MASTER_VOLUME = 50; // fiddle with this: 1 = normal, 2 = twice as loud, 0.5 = half
+const MASTER_VOLUME = 1; // fiddle with this: 1 = normal, 2 = twice as loud, 0.5 = half
 function loudness(error) {
   if (error >= 90) return 0;
   if (error >= 30) return MASTER_VOLUME * 0.05 * (90 - error) / 60;
@@ -538,7 +538,7 @@ function micOff() {
   if (mic) mic.getTracks().forEach(track => track.stop());
   mic = null;
   Object.keys(outgoing).forEach(id => drop(outgoing, id));
-  if (navigator.audioSession) navigator.audioSession.type = 'playback';
+  // Stay in the same audio mode as before, so the volume doesn't jump when the mic turns off
 }
 
 async function putOut() {
@@ -635,8 +635,9 @@ $('start').onclick = async () => {
   try { screen.orientation.lock('landscape').catch(() => {}); } catch (err) { /* not allowed here */ }
   // Sound and sensor permission must be requested from a button tap
   audio = new (window.AudioContext || window.webkitAudioContext)();
-  // Lets iPhones play sound even with the silent switch on
-  if (navigator.audioSession) navigator.audioSession.type = mic ? 'play-and-record' : 'playback';
+  // Always use call-style audio on iPhones, so the volume is the same whether or not your beacon is lit
+  // (and sound plays even with the silent switch on). Meant for headphones.
+  if (navigator.audioSession) navigator.audioSession.type = 'play-and-record';
   audio.resume();
   if (window.DeviceOrientationEvent && DeviceOrientationEvent.requestPermission) {
     const answer = await DeviceOrientationEvent.requestPermission();
