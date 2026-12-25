@@ -538,7 +538,7 @@ function micOff() {
   if (mic) mic.getTracks().forEach(track => track.stop());
   mic = null;
   Object.keys(outgoing).forEach(id => drop(outgoing, id));
-  // Stay in the same audio mode as before, so the volume doesn't jump when the mic turns off
+  if (navigator.audioSession) navigator.audioSession.type = 'playback';
 }
 
 async function putOut() {
@@ -574,7 +574,8 @@ $('light').onclick = async () => {
   if (lit) return putOut();
   if (beacons.length >= MAX_BEACONS) return $('net').textContent = 'All 12 beacons are in use.';
   // The mic is only on while your beacon is lit
-  if (navigator.audioSession) navigator.audioSession.type = 'playback'; // never call mode
+  // iPhones can't record with 'playback', so let the phone pick the mode while the mic is on
+  if (navigator.audioSession) navigator.audioSession.type = 'auto';
   try {
     mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false } });
   } catch (err) {
