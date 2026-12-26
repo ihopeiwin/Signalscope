@@ -104,6 +104,8 @@ const CIRCLE_BIG = 120, CIRCLE_SMALL = 34, CIRCLE_DEFAULT = 78;   // radius in p
 const FAR = 100;                              // degrees: red at this aim or worse
 const VANISH = 120;                           // degrees: a circle is gone from the screen at this aim or worse
 const AUTO_OFF = 10 * 60 * 1000;              // beacons switch off after 10 minutes
+const METRONOME_BPM = 92;                     // tambourine tempo, the same for everyone
+const METRONOME_VOLUME = 0.6;                 // 0 = silent, 1 = full
 const ICE = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
 
 const rad = d => d * Math.PI / 180;
@@ -571,7 +573,80 @@ async function checkBeacon() {
 document.addEventListener('visibilitychange', () => { if (!document.hidden) checkBeacon(); });
 window.addEventListener('pageshow', checkBeacon);
 
+
+// ---- Metronome: a tambourine on the beat, always the same loudness, wherever you aim ----
+// Every phone puts beat number N at the same moment on the clock (N x one beat after midnight 1970),
+// so phones that are in tune with the world's clock click together without talking to each other.
+let clickCtx = null, noiseBuffer = null, nextBeat = 0;
+
+// Must be called from a button tap, because phones only allow sound after a tap
+function startMetronome() {
+  if (!clickCtx) {
+    clickCtx = new (window.AudioContext || window.webkitAudioContext)();
+    noiseBuffer = clickCtx.createBuffer(1, clickCtx.sampleRate * 0.4, clickCtx.sampleRate);
+    const data = noiseBuffer.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+  }
+  if (clickCtx.state !== 'running') clickCtx.resume().catch(() => {});
+}
+
+// One tambourine hit at time `t` (seconds on the given audio clock): two quick shakes of jingles and a soft skin thump
+function tambourine(ctx, out, t, volume) {
+  const hit = (at, level) => {
+    const noise = ctx.createBufferSource();
+    noise.buffer = noiseBuffer;
+    const high = ctx.createBiquadFilter();
+    high.type = 'highpass'; high.frequency.value = 5200;
+    const body = ctx.createBiquadFilter();
+    body.type = 'peaking'; body.frequency.value = 8500; body.Q.value = 1.2; body.gain.value = 6;
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0.0001, at);
+    env.gain.linearRampToValueAtTime(level, at + 0.003);
+    env.gain.exponentialRampToValueAtTime(0.0001, at + 0.26);
+    noise.connect(high).connect(body).connect(env).connect(out);
+    noise.start(at, Math.random() * 0.1, 0.3);
+    // The metal discs ring at a few high pitches
+    [5400, 7300, 9100, 11200].forEach((freq, i) => {
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = 'square'; o.frequency.value = freq * (1 + (Math.random() - 0.5) * 0.02);
+      g.gain.setValueAtTime(0.0001, at);
+      g.gain.linearRampToValueAtTime(level * 0.05, at + 0.002);
+      g.gain.exponentialRampToValueAtTime(0.0001, at + 0.07 + i * 0.012);
+      o.connect(g).connect(out);
+      o.start(at); o.stop(at + 0.2);
+    });
+  };
+  hit(t, volume * 0.45);
+  hit(t + 0.028, volume * 0.3);
+  // The thump of the hand on the skin
+  const thump = ctx.createOscillator(), tg = ctx.createGain();
+  thump.frequency.setValueAtTime(210, t);
+  thump.frequency.exponentialRampToValueAtTime(110, t + 0.07);
+  tg.gain.setValueAtTime(volume * 0.3, t);
+  tg.gain.exponentialRampToValueAtTime(0.0001, t + 0.09);
+  thump.connect(tg).connect(out);
+  thump.start(t); thump.stop(t + 0.12);
+}
+
+// Every 25 ms, queue any beat coming up in the next 150 ms (the audio clock is steadier than timers)
+setInterval(() => {
+  if (!clickCtx || clickCtx.state !== 'running') return;
+  if (!listening && !lit) return;                       // quiet when you aren't using the app
+  const beatMs = 60000 / METRONOME_BPM;
+  const nowMs = Date.now();
+  // Bluetooth headphones delay sound; start the hit early by the delay the phone reports
+  const delay = (clickCtx.outputLatency || 0) * 1000;
+  let n = Math.ceil((nowMs + delay) / beatMs);
+  for (; n * beatMs - delay < nowMs + 150; n++) {
+    if (n <= nextBeat) continue;
+    const when = clickCtx.currentTime + (n * beatMs - delay - nowMs) / 1000;
+    if (when > clickCtx.currentTime) tambourine(clickCtx, clickCtx.destination, when, METRONOME_VOLUME);
+    nextBeat = n;
+  }
+}, 25);
+
 $('light').onclick = async () => {
+  startMetronome();
   if (lit) return putOut();
   if (beacons.length >= MAX_BEACONS) return $('net').textContent = 'All 12 beacons are in use.';
   // The mic is only on while your beacon is lit
@@ -633,6 +708,7 @@ $('stop').onclick = () => {
 };
 
 $('start').onclick = async () => {
+  startMetronome();
   // Android (installed app) honors this. iPhones ignore it, so there you must turn the phone yourself
   try { screen.orientation.lock('landscape').catch(() => {}); } catch (err) { /* not allowed here */ }
   // Sound and sensor permission must be requested from a button tap
