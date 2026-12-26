@@ -105,7 +105,7 @@ const FAR = 100;                              // degrees: red at this aim or wor
 const VANISH = 120;                           // degrees: a circle is gone from the screen at this aim or worse
 const AUTO_OFF = 10 * 60 * 1000;              // beacons switch off after 10 minutes
 const METRONOME_BPM = 92;                     // tambourine tempo, the same for everyone
-const METRONOME_VOLUME = 0.6;                 // 0 = silent, 1 = full
+const METRONOME_VOLUME = 0.3;                 // 0 = silent, 1 = full
 const ICE = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
 
 const rad = d => d * Math.PI / 180;
@@ -590,8 +590,8 @@ function startMetronome() {
   if (clickCtx.state !== 'running') clickCtx.resume().catch(() => {});
 }
 
-// One tambourine hit at time `t` (seconds on the given audio clock): two quick shakes of jingles and a soft skin thump
-function tambourine(ctx, out, t, volume) {
+// One tambourine hit at time `t` (seconds on the given audio clock): two quick shakes of jingles, no skin (a headless tambourine)
+function tambourine(ctx, out, t, volume, accent) {
   const hit = (at, level) => {
     const noise = ctx.createBufferSource();
     noise.buffer = noiseBuffer;
@@ -616,16 +616,10 @@ function tambourine(ctx, out, t, volume) {
       o.start(at); o.stop(at + 0.2);
     });
   };
+  if (accent) volume *= 1.7;                 // the hard hit on the first beat of every four
   hit(t, volume * 0.45);
   hit(t + 0.028, volume * 0.3);
-  // The thump of the hand on the skin
-  const thump = ctx.createOscillator(), tg = ctx.createGain();
-  thump.frequency.setValueAtTime(210, t);
-  thump.frequency.exponentialRampToValueAtTime(110, t + 0.07);
-  tg.gain.setValueAtTime(volume * 0.3, t);
-  tg.gain.exponentialRampToValueAtTime(0.0001, t + 0.09);
-  thump.connect(tg).connect(out);
-  thump.start(t); thump.stop(t + 0.12);
+  if (accent) hit(t + 0.055, volume * 0.2);
 }
 
 // Every 25 ms, queue any beat coming up in the next 150 ms (the audio clock is steadier than timers)
@@ -640,7 +634,7 @@ setInterval(() => {
   for (; n * beatMs - delay < nowMs + 150; n++) {
     if (n <= nextBeat) continue;
     const when = clickCtx.currentTime + (n * beatMs - delay - nowMs) / 1000;
-    if (when > clickCtx.currentTime) tambourine(clickCtx, clickCtx.destination, when, METRONOME_VOLUME);
+    if (when > clickCtx.currentTime) tambourine(clickCtx, clickCtx.destination, when, METRONOME_VOLUME, n % 4 === 0);
     nextBeat = n;
   }
 }, 25);
